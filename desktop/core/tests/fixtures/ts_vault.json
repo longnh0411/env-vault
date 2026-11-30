@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "kdf": {
+    "salt": "6e65d0007fdeaa69e829cb8324c1c3d7",
+    "N": 65536,
+    "r": 8,
+    "p": 1
+  },
+  "iv": "9a16ac6148f06d2490f4fca5",
+  "tag": "de046a3e85ac0d4a09f41c2df15d8ebe",
+  "data": "IEItGghxqMIvy7CNLqn83pjPK3uuSykjmvkb69HTasqkzeCYz4L/bA8NIToOkhVjNImQlbA39moDiwuJvjDk1x+aj4irlZmc3t9T1db0munn5aG/Ki4IzzRIAFv+53IiZnNUhUm9BrQjsDzEp3gTKoBoiK/IvC/Qaz90cNvuHptNxbRbBBLpKoIrWp7ZaN15jP1Bm09HAsUZ3HhfFEWhrHqXzfNfV2257S9SNtBw2le6zm/4FL6O20fWHRe4EzIKKr6u5C8="
+}

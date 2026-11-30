@@ -1,0 +1,16 @@
+[package]
+name = "envvault"
+version = "0.4.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Env Vault desktop app (Tauri)"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+envvault-core = { path = "../core" }
