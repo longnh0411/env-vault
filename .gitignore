@@ -1,2 +1,2 @@
-desktop/target/
-desktop/src-tauri/gen/
+/target/
+/src-tauri/gen/
