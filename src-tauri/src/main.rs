@@ -25,6 +25,27 @@ fn lock_store<'a>(state: &'a State<'a, AppState>) -> MutexGuard<'a, VaultStore> 
     state.store.lock().expect("vault mutex poisoned")
 }
 
+/// Per-machine 256-bit key kept in the OS keychain (libsecret / Windows
+/// Credential Manager). Generated on first use. The vault file alone is
+/// therefore useless without this machine's keychain entry.
+fn device_key() -> Result<[u8; 32], String> {
+    let entry = keyring::Entry::new("com.longnh94.envvault", "device-key")
+        .map_err(|e| format!("Không truy cập được keychain: {e}"))?;
+    let hex_str = match entry.get_password() {
+        Ok(pw) => pw,
+        Err(keyring::Error::NoEntry) => {
+            let generated = hex::encode(envvault_core::random_bytes(32));
+            entry
+                .set_password(&generated)
+                .map_err(|e| format!("Không ghi được key vào keychain: {e}"))?;
+            generated
+        }
+        Err(e) => return Err(format!("Không đọc được key từ keychain: {e}")),
+    };
+    let bytes = hex::decode(hex_str.trim()).map_err(|_| "Key trong keychain bị hỏng.".to_string())?;
+    bytes.try_into().map_err(|_| "Key trong keychain sai độ dài.".to_string())
+}
+
 fn payload_of(store: &VaultStore) -> CmdResult<VaultPayload> {
     Ok(store.payload().map_err(fail)?.clone())
 }
@@ -36,12 +57,23 @@ fn vault_state(state: State<'_, AppState>) -> CmdResult<VaultState> {
 
 #[tauri::command]
 fn setup(state: State<'_, AppState>, password: String) -> CmdResult<VaultPayload> {
-    lock_store(&state).setup(&password).map_err(fail)
+    let dk = device_key()?;
+    let mut store = lock_store(&state);
+    store.set_device_key(Some(dk));
+    store.setup(&password).map_err(fail)
 }
 
 #[tauri::command]
 async fn unlock(state: State<'_, AppState>, password: String) -> CmdResult<VaultPayload> {
-    let result = lock_store(&state).unlock(&password);
+    let dk = match device_key() {
+        Ok(dk) => dk,
+        Err(e) => return Err(e),
+    };
+    let result = {
+        let mut store = lock_store(&state);
+        store.set_device_key(Some(dk));
+        store.unlock(&password)
+    };
     if result.is_err() {
         // same brute-force slowdown as the extension (max 2s)
         let attempts = lock_store(&state).failed_attempts();
@@ -49,6 +81,24 @@ async fn unlock(state: State<'_, AppState>, password: String) -> CmdResult<Vault
         std::thread::sleep(Duration::from_millis(delay as u64));
     }
     result.map_err(fail)
+}
+
+#[tauri::command]
+fn export_backup(state: State<'_, AppState>, path: String, password: String) -> CmdResult<String> {
+    let store = lock_store(&state);
+    store.export_backup(&password, Path::new(&path)).map_err(fail)?;
+    Ok(path)
+}
+
+#[tauri::command]
+async fn import_backup(state: State<'_, AppState>, path: String, password: String) -> CmdResult<VaultPayload> {
+    let dk = match device_key() {
+        Ok(dk) => dk,
+        Err(e) => return Err(e),
+    };
+    let mut store = lock_store(&state);
+    store.set_device_key(Some(dk));
+    store.import_backup(Path::new(&path), &password).map_err(fail)
 }
 
 #[tauri::command]
@@ -207,6 +257,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             vault_state, setup, unlock, lock, reset, change_password,
+            export_backup, import_backup,
             add_project, rename_project, remove_project,
             add_var, remove_var, import_vars,
             read_env_file, file_exists, export_env,

@@ -90,6 +90,23 @@ pub struct VaultFile {
     pub iv: String,
     pub tag: String,
     pub data: String,
+    /// true = the key blends in a device key (portable backups are false).
+    /// Omitted when false so backup files stay byte-compatible with old readers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bound: bool,
+}
+
+/// Combines the scrypt output with the optional device key (XOR of two
+/// uniform 32-byte values). None = plain PIN key, used for portable backups
+/// and legacy vaults.
+pub fn final_key(pin_key: &[u8; 32], device_key: Option<&[u8; 32]>) -> [u8; 32] {
+    let mut out = *pin_key;
+    if let Some(dk) = device_key {
+        for (b, d) in out.iter_mut().zip(dk.iter()) {
+            *b ^= d;
+        }
+    }
+    out
 }
 
 #[derive(Debug)]
@@ -162,6 +179,7 @@ pub fn seal_with_key(key: &[u8; KEY_LEN], payload: &VaultPayload, kdf: &Kdf) -> 
         iv: hex::encode(iv),
         tag: hex::encode(tag),
         data: BASE64.encode(ct),
+        bound: false,
     })
 }
 

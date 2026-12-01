@@ -4,7 +4,7 @@
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use zeroize::Zeroize;
@@ -26,6 +26,7 @@ pub enum StoreError {
     AlreadyExists,
     Locked,
     Protected,
+    DeviceKeyMissing,
     Corrupt(String),
 }
 
@@ -37,6 +38,10 @@ impl fmt::Display for StoreError {
             StoreError::AlreadyExists => write!(f, "Đã tồn tại kho; hãy mở khóa thay vì tạo mới."),
             StoreError::Locked => write!(f, "Kho đã bị khóa."),
             StoreError::Protected => write!(f, "Khu Dùng chung không thể đổi tên hoặc xóa."),
+            StoreError::DeviceKeyMissing => write!(
+                f,
+                "Máy này thiếu key mở khoá (keychain). Dùng Khôi phục từ file backup hoặc Đặt lại kho."
+            ),
             StoreError::Corrupt(what) => write!(f, "File kho không đọc được: {what}"),
         }
     }
@@ -56,6 +61,9 @@ pub struct VaultStore {
     key: Option<[u8; 32]>,
     payload: Option<VaultPayload>,
     failed_attempts: u32,
+    /// Per-machine key (usually from the OS keychain), set before setup/unlock.
+    /// None = portable PIN-only vaults.
+    device_key: Option<[u8; 32]>,
 }
 
 impl VaultStore {
@@ -66,7 +74,12 @@ impl VaultStore {
             key: None,
             payload: None,
             failed_attempts: 0,
+            device_key: None,
         }
+    }
+
+    pub fn set_device_key(&mut self, key: Option<[u8; 32]>) {
+        self.device_key = key;
     }
 
     pub fn file_path(&self) -> PathBuf {
@@ -94,10 +107,12 @@ impl VaultStore {
             return Err(StoreError::AlreadyExists);
         }
         let kdf = vault::new_kdf();
-        let key = vault::derive_key(password, &kdf)?;
+        let pin_key = vault::derive_key(password, &kdf)?;
+        let key = vault::final_key(&pin_key, self.device_key.as_ref());
         let mut payload = vault::empty_vault();
         payload.projects.insert(0, vault::shared_project());
-        let file = vault::seal_with_key(&key, &payload, &kdf)?;
+        let mut file = vault::seal_with_key(&key, &payload, &kdf)?;
+        file.bound = self.device_key.is_some();
         self.file = Some(file);
         self.key = Some(key);
         self.payload = Some(payload.clone());
@@ -113,27 +128,54 @@ impl VaultStore {
                 serde_json::from_str(&raw).map_err(|e| StoreError::Corrupt(e.to_string()))?
             }
         };
-        let mut key = vault::derive_key(password, &file.kdf)?;
-        match vault::decrypt_with_key(&key, &file) {
-            Ok(mut payload) => {
-                // vaults created before the shared pool existed get it lazily
-                if !payload.projects.iter().any(|p| p.id == SHARED_ID) {
-                    payload.projects.insert(0, vault::shared_project());
-                }
-                self.file = Some(file);
-                self.key = Some(key);
-                self.payload = Some(payload.clone());
-                self.failed_attempts = 0;
-                Ok(payload)
-            }
+        let mut pin_key = vault::derive_key(password, &file.kdf)?;
+        let key = vault::final_key(&pin_key, self.device_key.as_ref());
+        if file.bound && self.device_key.is_none() {
+            // bound to another machine's keychain (or this machine lost it)
+            pin_key.zeroize();
+            return Err(StoreError::DeviceKeyMissing);
+        }
+        // device-bound vaults use the blended key; portable/legacy vaults (bound=false)
+        // use the plain PIN key
+        let attempt = if file.bound { key } else { pin_key };
+        let mut payload = match vault::decrypt_with_key(&attempt, &file) {
+            Ok(p) => p,
             Err(e) => {
-                key.zeroize();
+                let mut k = attempt;
+                k.zeroize();
                 if matches!(e, VaultError::WrongPassword) {
                     self.failed_attempts += 1;
                 }
-                Err(StoreError::Vault(e))
+                return Err(StoreError::Vault(e));
             }
+        };
+        // vaults created before the shared pool existed get it lazily
+        if !payload.projects.iter().any(|p| p.id == SHARED_ID) {
+            payload.projects.insert(0, vault::shared_project());
         }
+
+        // a portable vault unlocked on this machine with a device key present:
+        // re-bind immediately (re-encrypt with the blended key)
+        let needs_rebind = self.device_key.is_some() && !file.bound;
+        if needs_rebind {
+            // fresh salt + PIN key derived against it, then blended with the device key
+            let kdf = vault::new_kdf();
+            let new_key = vault::final_key(&vault::derive_key(password, &kdf)?, self.device_key.as_ref());
+            let mut new_file = vault::seal_with_key(&new_key, &payload, &kdf)?;
+            new_file.bound = true;
+            self.write_file(&new_file)?;
+            self.file = Some(new_file);
+            self.key = Some(new_key);
+        } else {
+            let mut f = file;
+            f.bound = self.device_key.is_some();
+            self.file = Some(f);
+            self.key = Some(attempt);
+        }
+        pin_key.zeroize();
+        self.payload = Some(payload.clone());
+        self.failed_attempts = 0;
+        Ok(payload)
     }
 
     pub fn lock(&mut self) {
@@ -147,7 +189,7 @@ impl VaultStore {
     /// Requires the vault to be unlocked; the old password is verified first.
     pub fn change_password(&mut self, old_password: &str, new_password: &str) -> Result<VaultPayload, StoreError> {
         let kdf_old = self.file.as_ref().ok_or(StoreError::Locked)?.kdf.clone();
-        let mut old_key = vault::derive_key(old_password, &kdf_old)?;
+        let mut old_key = vault::final_key(&vault::derive_key(old_password, &kdf_old)?, self.device_key.as_ref());
         let verified = self.key.as_ref().is_some_and(|k| k == &old_key);
         old_key.zeroize();
         if !verified {
@@ -155,8 +197,9 @@ impl VaultStore {
         }
         let payload = self.payload.as_ref().ok_or(StoreError::Locked)?.clone();
         let kdf = vault::new_kdf();
-        let new_key = vault::derive_key(new_password, &kdf)?;
-        let new_file = vault::seal_with_key(&new_key, &payload, &kdf)?;
+        let new_key = vault::final_key(&vault::derive_key(new_password, &kdf)?, self.device_key.as_ref());
+        let mut new_file = vault::seal_with_key(&new_key, &payload, &kdf)?;
+        new_file.bound = self.device_key.is_some();
         // write first: on failure the old password stays valid on disk and in memory
         self.write_file(&new_file)?;
         if let Some(mut k) = self.key.take() {
@@ -195,10 +238,77 @@ impl VaultStore {
         let (Some(file), Some(key)) = (&self.file, &self.key) else {
             return Ok(());
         };
-        let new_file = vault::seal_with_key(key, self.payload.as_ref().expect("key implies payload"), &file.kdf)?;
+        let mut new_file = vault::seal_with_key(key, self.payload.as_ref().expect("key implies payload"), &file.kdf)?;
+        new_file.bound = self.device_key.is_some();
         self.write_file(&new_file)?;
         self.file = Some(new_file);
         Ok(())
+    }
+
+    /// Re-encrypts the payload PIN-only (portable) and writes it to `path`.
+    /// The local vault stays untouched; `password` is verified first.
+    pub fn export_backup(&self, password: &str, path: &Path) -> Result<(), StoreError> {
+        let kdf = self.file.as_ref().ok_or(StoreError::Locked)?.kdf.clone();
+        let mut pin_key = vault::derive_key(password, &kdf)?;
+        let key = vault::final_key(&pin_key, self.device_key.as_ref());
+        let verified = self.key.as_ref().is_some_and(|k| k == &key);
+        pin_key.zeroize();
+        if !verified {
+            return Err(StoreError::Vault(VaultError::WrongPassword));
+        }
+        let payload = self.payload.as_ref().ok_or(StoreError::Locked)?.clone();
+        let mut pin_only_key = vault::derive_key(password, &kdf)?;
+        let mut backup = vault::seal_with_key(&pin_only_key, &payload, &kdf)?;
+        backup.bound = false; // portable: PIN-only key
+        pin_only_key.zeroize();
+        let json = serde_json::to_string_pretty(&backup).map_err(|_| StoreError::Corrupt("serialize".into()))?;
+        // backup is PIN-protected but portable: still keep it owner-only
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(path)
+                .map_err(StoreError::Io)?;
+            f.write_all(json.as_bytes()).map_err(StoreError::Io)?;
+        }
+        #[cfg(not(unix))]
+        fs::write(path, json).map_err(StoreError::Io)?;
+        Ok(())
+    }
+
+    /// Restores a portable backup file into this machine's vault: decrypts with
+    /// `password` (PIN-only), then re-encrypts device-bound and replaces the
+    /// local vault. Works from both the setup and locked states.
+    pub fn import_backup(&mut self, path: &Path, password: &str) -> Result<VaultPayload, StoreError> {
+        let raw = fs::read_to_string(path).map_err(StoreError::Io)?;
+        let file: VaultFile =
+            serde_json::from_str(&raw).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        if file.bound {
+            return Err(StoreError::Corrupt(
+                "File này là vault của máy khác (đã gắn máy), không phải file backup.".into(),
+            ));
+        }
+        let mut payload = vault::unlock_vault(&file, password).map_err(StoreError::Vault)?;
+        if !payload.projects.iter().any(|p| p.id == SHARED_ID) {
+            payload.projects.insert(0, vault::shared_project());
+        }
+
+        let kdf = vault::new_kdf();
+        let mut pin_key = vault::derive_key(password, &kdf)?;
+        let key = vault::final_key(&pin_key, self.device_key.as_ref());
+        pin_key.zeroize();
+        let mut new_file = vault::seal_with_key(&key, &payload, &kdf)?;
+        new_file.bound = self.device_key.is_some();
+        self.write_file(&new_file)?;
+        self.file = Some(new_file);
+        self.key = Some(key);
+        self.payload = Some(payload.clone());
+        self.failed_attempts = 0;
+        Ok(payload)
     }
 
     fn write_file(&self, file: &VaultFile) -> Result<(), StoreError> {
@@ -653,6 +763,97 @@ mod tests {
         // dropping a var onto itself is a no-op
         store.move_var(&project.id, "B", "B").unwrap();
         assert_eq!(store.get_project(&project.id).unwrap().unwrap().vars.len(), 3);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn device_bound_vault_unlocks_only_with_matching_device_key() {
+        let dir = tmp_dir("devicebind");
+        let dk_a = [7u8; 32];
+        let dk_b = [9u8; 32];
+
+        let mut store = VaultStore::new(dir.clone());
+        store.set_device_key(Some(dk_a));
+        store.setup("123456").unwrap();
+        let project = store.add_project("demo").unwrap();
+        store.add_var(&project.id, "A", "1", true, None).unwrap();
+        store.lock();
+
+        // same machine: PIN unlocks
+        store.unlock("123456").unwrap();
+        assert_eq!(store.get_project(&project.id).unwrap().unwrap().vars[0].value, "1");
+        assert!(store.file.as_ref().unwrap().bound);
+        store.lock();
+
+        // stolen file + correct PIN but wrong device key: rejected
+        let mut thief = VaultStore::new(dir.clone());
+        thief.set_device_key(Some(dk_b));
+        assert!(matches!(thief.unlock("123456"), Err(StoreError::Vault(VaultError::WrongPassword))));
+        thief.unlock("123456").map_err(|e| format!("{e}")).unwrap_err();
+
+        // bound file without any device key: explicit error, not "wrong password"
+        let mut no_key = VaultStore::new(dir.clone());
+        assert!(matches!(no_key.unlock("123456"), Err(StoreError::DeviceKeyMissing)));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_portable_vault_rebinds_on_first_unlock() {
+        let dir = tmp_dir("rebind");
+        let dk = [3u8; 32];
+        // build a portable (PIN-only) vault, as before this feature existed
+        let mut legacy = VaultStore::new(dir.clone());
+        legacy.setup("123456").unwrap();
+        assert!(!legacy.file.as_ref().unwrap().bound);
+        drop(legacy);
+
+        let mut store = VaultStore::new(dir.clone());
+        store.set_device_key(Some(dk));
+        store.unlock("123456").unwrap();
+        assert!(store.file.as_ref().unwrap().bound); // re-bound on unlock
+
+        // re-lock + unlock again still works with the same PIN
+        store.lock();
+        store.unlock("123456").unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn export_backup_then_import_on_another_machine() {
+        let dir = tmp_dir("backup");
+        let dk_a = [1u8; 32];
+        let dk_b = [2u8; 32];
+
+        let mut store = VaultStore::new(dir.clone());
+        store.set_device_key(Some(dk_a));
+        store.setup("123456").unwrap();
+        let project = store.add_project("demo").unwrap();
+        store.add_var(&project.id, "TOKEN", "s3cr3t", true, None).unwrap();
+
+        let backup_path = dir.join("backup.envvault");
+        store.export_backup("123456", &backup_path).unwrap();
+        assert!(matches!(
+            store.export_backup("wrong", &backup_path),
+            Err(StoreError::Vault(VaultError::WrongPassword))
+        ));
+
+        // "another machine": different device key, restores from the backup file
+        let mut fresh = VaultStore::new(dir.join("other"));
+        fresh.set_device_key(Some(dk_b));
+        let payload = fresh.import_backup(&backup_path, "123456").unwrap();
+        assert_eq!(payload.projects.len(), 2); // shared + demo
+        assert!(fresh.file.as_ref().unwrap().bound); // re-bound to machine B
+        let vars = &fresh.get_project(&project.id).unwrap().unwrap().vars;
+        assert_eq!(vars[0].value, "s3cr3t");
+        assert!(vars[0].secret);
+        fresh.lock();
+        fresh.unlock("123456").unwrap();
+
+        // the backup file itself is PIN-only portable: unlock_vault works without any device key
+        let raw = fs::read_to_string(&backup_path).unwrap();
+        let file: VaultFile = serde_json::from_str(&raw).unwrap();
+        assert!(!file.bound);
+        assert_eq!(vault::unlock_vault(&file, "123456").unwrap(), payload);
         fs::remove_dir_all(dir).unwrap();
     }
 
