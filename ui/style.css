@@ -226,11 +226,27 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; c
   font-size: 12px;
   padding: 5px 8px;
 }
+.vval-wrap { position: relative; flex: 1; min-width: 0; display: flex; }
+.vval-wrap .vval-input { width: 100%; padding-right: 34px; }
+/* eye lives inside the value input, password-style */
+.pw-eye {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--muted);
+  padding: 4px;
+  display: inline-flex;
+  line-height: 0;
+}
+.pw-eye:hover { color: var(--fg); }
 .vval-input.masked { color: var(--muted); letter-spacing: 3px; }
 .vval-input:focus { border-color: var(--border); box-shadow: none; }
 /* invisible placeholders: keep every row's columns perfectly aligned */
-.icon-btn.ghost { visibility: hidden; }
-.pill-ghost { visibility: hidden; }
+.ghost { visibility: hidden; }
 
 /* (section-label removed — each panel now carries its own title) */
 

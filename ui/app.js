@@ -207,23 +207,21 @@ function projItemHtml(p, active) {
 function varRowHtml(v, checked, flags) {
   const masked = v.secret && !state.revealKeys.has(v.key);
   // ghost elements keep the row grid aligned: same size, invisible, non-clickable
-  const pill = flags.override
-    ? '<span class="pill" title="Giá trị cục bộ ghi đè giá trị dùng chung">ghi đè</span>'
-    : '<span class="pill pill-ghost">ghi đè</span>';
   const del = flags.local
     ? `<button class="icon-btn danger-hover" data-cmd="removeVar" data-key="${escapeHtml(v.key)}" title="Xóa">${icon('trash', 13)}</button>`
     : '<span class="icon-btn ghost">' + icon('trash', 13) + '</span>';
   const eye = v.secret
-    ? `<button class="icon-btn" data-cmd="reveal" data-key="${escapeHtml(v.key)}" title="${masked ? 'Hiện' : 'Ẩn'} giá trị">${icon(masked ? 'eye' : 'eyeOff', 14)}</button>`
-    : '<span class="icon-btn ghost">' + icon('eye', 14) + '</span>';
+    ? `<button class="pw-eye" data-cmd="reveal" data-key="${escapeHtml(v.key)}" title="${masked ? 'Hiện' : 'Ẩn'} giá trị">${icon(masked ? 'eye' : 'eyeOff', 14)}</button>`
+    : '<span class="pw-eye ghost">' + icon('eye', 14) + '</span>';
   const editTitle = !flags.local ? 'Ghi đè bằng giá trị cục bộ' : 'Sửa';
   return `<div class="var-row">
     <input type="checkbox" data-key="${escapeHtml(v.key)}" ${checked ? 'checked' : ''} title="Chọn để xuất" />
     <input class="vkey-input" readonly value="${escapeHtml(v.key)}" title="Tên biến" />
-    ${pill}
-    <input class="vval-input${masked ? ' masked' : ''}" readonly value="${escapeHtml(masked ? '••••••••' : v.value)}" title="${masked ? 'Giá trị đang ẩn' : 'Giá trị'}" />
+    <div class="vval-wrap">
+      <input class="vval-input${masked ? ' masked' : ''}" readonly value="${escapeHtml(masked ? '••••••••' : v.value)}" title="${masked ? 'Giá trị đang ẩn' : 'Giá trị'}" />
+      ${eye}
+    </div>
     <button class="icon-btn" data-cmd="copyVar" data-key="${escapeHtml(v.key)}" title="Copy giá trị">${icon('copy', 13)}</button>
-    ${eye}
     <button class="icon-btn" data-cmd="editVar" data-key="${escapeHtml(v.key)}" title="${editTitle}">${icon('pencil', 13)}</button>
     ${del}
   </div>`;
