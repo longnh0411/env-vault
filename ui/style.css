@@ -192,6 +192,9 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; c
   border-radius: var(--radius-lg);
 }
 .vars-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
@@ -200,6 +203,37 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; c
   margin-bottom: 6px;
 }
 .vars-title.muted { color: var(--muted); }
+/* named group panel: accent icon, note tooltip, edit button pushed right */
+.group-title { text-transform: none; letter-spacing: .02em; font-size: 11.5px; color: var(--fg); }
+.group-title > svg { color: var(--accent); flex-shrink: 0; }
+.group-title .icon-btn { margin-left: auto; padding: 3px; }
+.note-tip {
+  position: relative;
+  display: inline-flex;
+  color: var(--muted);
+  cursor: help;
+  line-height: 0;
+}
+.note-tip:hover::after, .note-tip:focus::after {
+  content: attr(data-note);
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  z-index: 5;
+  width: max-content;
+  max-width: 240px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  white-space: normal;
+  box-shadow: var(--shadow-sm);
+}
 .var-row {
   display: flex;
   align-items: center;
@@ -247,6 +281,20 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; c
 .vval-input:focus { border-color: var(--border); box-shadow: none; }
 /* invisible placeholders: keep every row's columns perfectly aligned */
 .ghost { visibility: hidden; }
+
+/* named group header inside a panel ("Firebase config", …) */
+.group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 0 2px;
+  padding-left: 2px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: .02em;
+  color: var(--fg);
+}
+.group-head svg { color: var(--accent); }
 
 /* (section-label removed — each panel now carries its own title) */
 

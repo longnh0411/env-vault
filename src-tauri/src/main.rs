@@ -28,22 +28,37 @@ fn lock_store<'a>(state: &'a State<'a, AppState>) -> MutexGuard<'a, VaultStore> 
 /// Per-machine 256-bit key kept in the OS keychain (libsecret / Windows
 /// Credential Manager). Generated on first use. The vault file alone is
 /// therefore useless without this machine's keychain entry.
-fn device_key() -> Result<[u8; 32], String> {
+///
+/// `create = true` generates and stores a new key when the keychain has none
+/// (first setup / backup restore). `create = false` (unlock) never invents a
+/// key: a missing entry means this machine's key is gone, and generating a
+/// fresh one would only turn that into a misleading "wrong password".
+fn device_key(create: bool) -> Result<Option<[u8; 32]>, String> {
     let entry = keyring::Entry::new("com.longnh94.envvault", "device-key")
         .map_err(|e| format!("Không truy cập được keychain: {e}"))?;
     let hex_str = match entry.get_password() {
         Ok(pw) => pw,
-        Err(keyring::Error::NoEntry) => {
+        Err(keyring::Error::NoEntry) if create => {
             let generated = hex::encode(envvault_core::random_bytes(32));
             entry
                 .set_password(&generated)
                 .map_err(|e| format!("Không ghi được key vào keychain: {e}"))?;
             generated
         }
+        Err(keyring::Error::NoEntry) => return Ok(None),
         Err(e) => return Err(format!("Không đọc được key từ keychain: {e}")),
     };
+    // On Linux an entry may only live in the in-memory keyutils cache (e.g. it
+    // was created by an older build that used `linux-native` alone). Write it
+    // back so the persistent secret-service copy exists before the next reboot.
+    #[cfg(target_os = "linux")]
+    let _ = entry.set_password(&hex_str);
+
     let bytes = hex::decode(hex_str.trim()).map_err(|_| "Key trong keychain bị hỏng.".to_string())?;
-    bytes.try_into().map_err(|_| "Key trong keychain sai độ dài.".to_string())
+    let key: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| "Key trong keychain sai độ dài.".to_string())?;
+    Ok(Some(key))
 }
 
 fn payload_of(store: &VaultStore) -> CmdResult<VaultPayload> {
@@ -57,21 +72,21 @@ fn vault_state(state: State<'_, AppState>) -> CmdResult<VaultState> {
 
 #[tauri::command]
 fn setup(state: State<'_, AppState>, password: String) -> CmdResult<VaultPayload> {
-    let dk = device_key()?;
+    let dk = device_key(true)?;
     let mut store = lock_store(&state);
-    store.set_device_key(Some(dk));
+    store.set_device_key(dk);
     store.setup(&password).map_err(fail)
 }
 
 #[tauri::command]
 async fn unlock(state: State<'_, AppState>, password: String) -> CmdResult<VaultPayload> {
-    let dk = match device_key() {
+    let dk = match device_key(false) {
         Ok(dk) => dk,
         Err(e) => return Err(e),
     };
     let result = {
         let mut store = lock_store(&state);
-        store.set_device_key(Some(dk));
+        store.set_device_key(dk);
         store.unlock(&password)
     };
     if result.is_err() {
@@ -92,12 +107,12 @@ fn export_backup(state: State<'_, AppState>, path: String, password: String) -> 
 
 #[tauri::command]
 async fn import_backup(state: State<'_, AppState>, path: String, password: String) -> CmdResult<VaultPayload> {
-    let dk = match device_key() {
+    let dk = match device_key(true) {
         Ok(dk) => dk,
         Err(e) => return Err(e),
     };
     let mut store = lock_store(&state);
-    store.set_device_key(Some(dk));
+    store.set_device_key(dk);
     store.import_backup(Path::new(&path), &password).map_err(fail)
 }
 
@@ -148,6 +163,20 @@ fn rename_project(state: State<'_, AppState>, id: String, name: String) -> CmdRe
 fn remove_project(state: State<'_, AppState>, id: String) -> CmdResult<VaultPayload> {
     let mut store = lock_store(&state);
     store.remove_project(&id).map_err(fail)?;
+    payload_of(&store)
+}
+
+#[tauri::command]
+fn add_group(state: State<'_, AppState>, project_id: String, name: String, note: Option<String>) -> CmdResult<VaultPayload> {
+    let mut store = lock_store(&state);
+    store.add_group(&project_id, &name, note).map_err(fail)?;
+    payload_of(&store)
+}
+
+#[tauri::command]
+fn update_group(state: State<'_, AppState>, project_id: String, old_name: String, new_name: String, note: Option<String>) -> CmdResult<VaultPayload> {
+    let mut store = lock_store(&state);
+    store.update_group(&project_id, &old_name, &new_name, note).map_err(fail)?;
     payload_of(&store)
 }
 
@@ -259,6 +288,7 @@ fn main() {
             vault_state, setup, unlock, lock, reset, change_password,
             export_backup, import_backup,
             add_project, rename_project, remove_project,
+            add_group, update_group,
             add_var, remove_var, import_vars,
             read_env_file, file_exists, export_env,
         ])

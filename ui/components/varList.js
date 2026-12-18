@@ -1,8 +1,23 @@
-// Variable rows + the two panels: "Toàn cục" (shared pool) and "Phiên làm việc".
+// Variable rows + panels. Every named group renders as its own panel;
+// "Toàn cục" / "Phiên làm việc" hold the ungrouped vars. Group titles show
+// the note in a hover tooltip and carry an edit button.
 
 import { escapeHtml } from '../utils.js';
 import { icon } from './icons.js';
 import { sharedPool, state } from '../state.js';
+
+// Splits vars into loose ones + named groups, both in first-appearance order.
+export function groupVars(vars) {
+  const ungrouped = [];
+  const groups = [];
+  for (const v of vars) {
+    if (!v.group) { ungrouped.push(v); continue; }
+    let g = groups.find((x) => x.name === v.group);
+    if (!g) { g = { name: v.group, vars: [] }; groups.push(g); }
+    g.vars.push(v);
+  }
+  return { ungrouped, groups };
+}
 
 export function varRowHtml(v, checked, flags) {
   const masked = v.secret && !state.revealKeys.has(v.key);
@@ -27,27 +42,53 @@ export function varRowHtml(v, checked, flags) {
   </div>`;
 }
 
+function rowsHtml(vars, local) {
+  return vars.map((v) => varRowHtml(v, state.selectedKeys.has(v.key), { local })).join('');
+}
+
+function groupTitleHtml(name, note, projectId) {
+  const tip = note
+    ? `<span class="note-tip" data-note="${escapeHtml(note)}" tabindex="0" aria-label="Ghi chú nhóm">${icon('info', 13)}</span>`
+    : '';
+  const edit = `<button class="icon-btn" data-cmd="editGroup" data-key="${escapeHtml(name)}" data-project="${escapeHtml(projectId)}" title="Sửa nhóm">${icon('pencil', 12)}</button>`;
+  return `<div class="vars-title group-title">${icon('folder', 13)}<span>${escapeHtml(name)}</span>${tip}${edit}</div>`;
+}
+
+// ungrouped vars go in the titled panel, then one panel per group
+function projectPanels(title, mutedTitle, vars, groups, local, projectId) {
+  const { ungrouped, groups: implicit } = groupVars(vars);
+  const defined = new Map((groups ?? []).map((g) => [g.name, g]));
+  const names = [...new Set([...defined.keys(), ...implicit.map((g) => g.name)])];
+  const varsByName = new Map(implicit.map((g) => [g.name, g.vars]));
+  let html = '';
+  if (ungrouped.length) {
+    html += `<div class="vars"><div class="vars-title${mutedTitle ? ' muted' : ''}">${title}</div>${rowsHtml(ungrouped, local)}</div>`;
+  }
+  for (const name of names) {
+    const gvars = varsByName.get(name) ?? [];
+    html += `<div class="vars">${groupTitleHtml(name, defined.get(name)?.note, projectId)}${
+      gvars.length ? rowsHtml(gvars, local) : '<div class="empty" style="padding:10px 0">Chưa có biến trong nhóm này.</div>'
+    }</div>`;
+  }
+  return html;
+}
+
 export function varsCardsHtml(active, isPoolView, localKeys, sharedKeys) {
-  const sharedOnly = isPoolView ? [] : (sharedPool()?.vars ?? []).filter((v) => !localKeys.has(v.key));
+  const pool = sharedPool();
+  const sharedOnly = isPoolView ? [] : (pool?.vars ?? []).filter((v) => !localKeys.has(v.key));
   const localVars = active?.vars ?? [];
-  if (!localVars.length && !sharedOnly.length) {
+  const sharedGroups = isPoolView ? [] : (pool?.groups ?? []);
+  const localGroups = active?.groups ?? [];
+  if (!localVars.length && !sharedOnly.length && !localGroups.length && !sharedGroups.length) {
     return '<div class="empty"><span class="icon-btn">' + icon('key', 20) + '</span><br>Chưa có biến nào. Thêm mới hoặc nhập file .env.</div>';
   }
 
-  // two separate panels: "Toàn cục" (shared) and "Phiên làm việc" (project's own)
   let html = '';
-  if (sharedOnly.length) {
-    html += '<div class="vars"><div class="vars-title">Toàn cục</div>';
-    html += sharedOnly.map((v) => varRowHtml(v, state.selectedKeys.has(v.key), { local: false, override: false })).join('');
-    html += '</div>';
+  if (sharedOnly.length || sharedGroups.length) {
+    html += projectPanels('Toàn cục', false, sharedOnly, sharedGroups, false, pool?.id ?? 'shared');
   }
-  if (localVars.length) {
-    html += '<div class="vars"><div class="vars-title muted">Phiên làm việc</div>';
-    html += localVars.map((v) => varRowHtml(v, state.selectedKeys.has(v.key), {
-      local: true,
-      override: !isPoolView && sharedKeys.has(v.key),
-    })).join('');
-    html += '</div>';
+  if (localVars.length || localGroups.length) {
+    html += projectPanels('Phiên làm việc', true, localVars, localGroups, true, active.id);
   }
   return html;
 }

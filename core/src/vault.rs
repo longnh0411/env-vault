@@ -29,11 +29,23 @@ pub struct EnvVar {
     pub group: Option<String>,
 }
 
+/// A named var group inside a project ("Firebase config", …).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvGroup {
+    pub name: String,
+    /// Shown as a tooltip next to the group name in the UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvProject {
     pub id: String,
     pub name: String,
     pub vars: Vec<EnvVar>,
+    /// Named groups defined for this project; vars reference them by name.
+    #[serde(default)]
+    pub groups: Vec<EnvGroup>,
     /// UI badge + protection marker for the built-in shared pool (`id == SHARED_ID`).
     #[serde(default)]
     pub shared: bool,
@@ -56,6 +68,7 @@ pub fn shared_project() -> EnvProject {
         id: SHARED_ID.into(),
         name: "Shared".into(),
         vars: Vec::new(),
+        groups: Vec::new(),
         shared: true,
     }
 }
@@ -246,6 +259,7 @@ mod tests {
                     secret: false,
                     group: None,
                 }],
+                groups: Vec::new(),
                 shared: false,
             }],
         }
@@ -287,7 +301,7 @@ mod tests {
     fn reseal_keeps_salt_and_unlocks() {
         let file = create_vault("pw", &empty_vault()).unwrap();
         let next = VaultPayload {
-            projects: vec![EnvProject { id: "x".into(), name: "n".into(), vars: vec![], shared: false }],
+            projects: vec![EnvProject { id: "x".into(), name: "n".into(), vars: vec![], groups: Vec::new(), shared: false }],
         };
         let resealed = reseal_vault(&file, "pw", &next).unwrap();
         assert_eq!(resealed.kdf.salt, file.kdf.salt);
@@ -336,6 +350,7 @@ mod tests {
                 EnvVar { key: "PORT".into(), value: "3000".into(), secret: false, group: None },
                 EnvVar { key: "LOG".into(), value: "info".into(), secret: false, group: None },
             ],
+            groups: Vec::new(),
             ..shared_project()
         };
         let project = EnvProject {
@@ -345,6 +360,7 @@ mod tests {
                 EnvVar { key: "PORT".into(), value: "8080".into(), secret: false, group: None },
                 EnvVar { key: "A".into(), value: "1".into(), secret: false, group: None },
             ],
+            groups: Vec::new(),
             shared: false,
         };
         let payload = VaultPayload { projects: vec![shared, project.clone()] };

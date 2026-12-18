@@ -24,6 +24,15 @@ const PIN_RE = /^\d{6}$/;
 const NAME_VALIDATE = (v) => (v.trim() ? undefined : 'Vui lòng nhập tên.');
 const KEY_VALIDATE = (v) => (KEY_RE.test(v) ? undefined : 'Chỉ dùng chữ, số và dấu gạch dưới, không bắt đầu bằng số.');
 
+// distinct group names of a project: defined groups first, then var groups
+function groupNamesOf(projectId) {
+  const project = state.projects.find((p) => p.id === projectId);
+  return [...new Set([
+    ...(project?.groups ?? []).map((g) => g.name),
+    ...(project?.vars ?? []).map((v) => v.group).filter(Boolean),
+  ])];
+}
+
 // Disables a form's submit button and shows progress text while scrypt runs.
 function setBusy(formId, busyText) {
   const form = document.getElementById(formId);
@@ -328,6 +337,46 @@ async function handleMessage(msg) {
       setUnlocked(await api.removeProject(project.id));
       return;
     }
+    case 'addGroup': {
+      const projectId = activeProjectId();
+      if (!projectId) { toast('Hãy tạo một dự án trước.', true); return; }
+      const form = await askForm({
+        title: 'Nhóm mới',
+        fields: [
+          { id: 'name', label: 'Tên nhóm', validate: NAME_VALIDATE },
+          { id: 'note', label: 'Ghi chú (hover vào nhóm sẽ hiện)', placeholder: 'vd: Config Firebase cho app' },
+        ],
+        okText: 'Tạo nhóm',
+      });
+      if (form === null) { return; }
+      try {
+        setUnlocked(await api.addGroup(projectId, form.name, form.note?.trim() || null), projectId);
+      } catch (e) {
+        toast(String(e), true);
+      }
+      return;
+    }
+    case 'editGroup': {
+      const projectId = msg.project ?? activeProjectId();
+      const project = projectId ? state.projects.find((p) => p.id === projectId) : undefined;
+      if (!project) { return; }
+      const def = (project.groups ?? []).find((g) => g.name === msg.key);
+      const form = await askForm({
+        title: 'Sửa nhóm',
+        fields: [
+          { id: 'name', label: 'Tên nhóm', value: msg.key, validate: NAME_VALIDATE },
+          { id: 'note', label: 'Ghi chú (hover vào nhóm sẽ hiện)', value: def?.note ?? '' },
+        ],
+        okText: 'Lưu',
+      });
+      if (form === null) { return; }
+      try {
+        setUnlocked(await api.updateGroup(projectId, msg.key, form.name.trim(), form.note?.trim() || null), projectId);
+      } catch (e) {
+        toast(String(e), true);
+      }
+      return;
+    }
     case 'addVar': {
       const projectId = activeProjectId();
       if (!projectId) { toast('Hãy tạo một dự án trước.', true); return; }
@@ -337,11 +386,12 @@ async function handleMessage(msg) {
           { id: 'key', label: 'Tên biến', validate: KEY_VALIDATE },
           { id: 'value', label: 'Giá trị', password: true },
           { id: 'secret', label: 'Bí mật (hiện dạng ••••)', checkbox: true, value: true },
+          { id: 'group', label: 'Nhóm — chọn hoặc gõ tên mới', list: groupNamesOf(projectId), placeholder: 'vd: Firebase config' },
         ],
         okText: 'Thêm',
       });
       if (form === null) { return; }
-      setUnlocked(await api.addVar(projectId, form.key, form.value, form.secret), projectId);
+      setUnlocked(await api.addVar(projectId, form.key, form.value, form.secret, form.group?.trim() || null), projectId);
       return;
     }
     case 'editVar': {
@@ -357,12 +407,13 @@ async function handleMessage(msg) {
         fields: [
           { id: 'value', label: `Giá trị cho ${existing.key}`, value: existing.value, password: true },
           { id: 'secret', label: 'Bí mật (hiện dạng ••••)', checkbox: true, value: existing.secret },
+          { id: 'group', label: 'Nhóm — chọn hoặc gõ tên mới', list: groupNamesOf(project.id), value: existing.group ?? '', placeholder: 'vd: Firebase config' },
         ],
         okText: 'Lưu',
       });
       if (form === null) { return; }
       // saving a shared-sourced key creates the local override
-      setUnlocked(await api.addVar(project.id, existing.key, form.value, form.secret), project.id);
+      setUnlocked(await api.addVar(project.id, existing.key, form.value, form.secret, form.group?.trim() || null), project.id);
       return;
     }
     case 'removeVar': {

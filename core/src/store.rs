@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use zeroize::Zeroize;
 
-use crate::vault::{self, EnvProject, EnvVar, VaultError, VaultFile, VaultPayload, SHARED_ID};
+use crate::vault::{self, EnvGroup, EnvProject, EnvVar, VaultError, VaultFile, VaultPayload, SHARED_ID};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -27,6 +27,8 @@ pub enum StoreError {
     Locked,
     Protected,
     DeviceKeyMissing,
+    GroupExists,
+    Invalid(&'static str),
     Corrupt(String),
 }
 
@@ -42,6 +44,8 @@ impl fmt::Display for StoreError {
                 f,
                 "Máy này thiếu key mở khoá (keychain). Dùng Khôi phục từ file backup hoặc Đặt lại kho."
             ),
+            StoreError::GroupExists => write!(f, "Nhóm này đã tồn tại."),
+            StoreError::Invalid(what) => write!(f, "{what}"),
             StoreError::Corrupt(what) => write!(f, "File kho không đọc được: {what}"),
         }
     }
@@ -340,6 +344,7 @@ impl VaultStore {
             id: vault::new_id(),
             name: name.trim().to_string(),
             vars: Vec::new(),
+            groups: Vec::new(),
             shared: false,
         };
         self.update(|p| p.projects.push(project.clone()))?;
@@ -396,29 +401,91 @@ impl VaultStore {
         })
     }
 
-    /// Renames a group inside one project (all member vars follow).
-    pub fn rename_group(&mut self, project_id: &str, old: &str, new: &str) -> Result<(), StoreError> {
+    /// Defines a named group for a project (vars reference groups by name).
+    /// The name must not collide with an existing definition or var group.
+    pub fn add_group(&mut self, project_id: &str, name: &str, note: Option<String>) -> Result<(), StoreError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(StoreError::Invalid("Tên nhóm không được trống."));
+        }
+        {
+            let payload = self.payload.as_ref().ok_or(StoreError::Locked)?;
+            let project = payload
+                .projects
+                .iter()
+                .find(|p| p.id == project_id)
+                .ok_or(StoreError::Invalid("Không tìm thấy dự án."))?;
+            if project.groups.iter().any(|g| g.name == name)
+                || project.vars.iter().any(|v| v.group.as_deref() == Some(name))
+            {
+                return Err(StoreError::GroupExists);
+            }
+        }
         self.update(|p| {
-            let Some(project) = p.projects.iter_mut().find(|x| x.id == project_id) else {
-                return;
-            };
-            for v in &mut project.vars {
-                if v.group.as_deref() == Some(old) {
-                    v.group = Some(new.trim().to_string());
+            if let Some(project) = p.projects.iter_mut().find(|x| x.id == project_id) {
+                project.groups.push(EnvGroup {
+                    name: name.to_string(),
+                    note,
+                });
+            }
+        })
+    }
+
+    /// Renames a group (all member vars follow) and sets its note. Works for
+    /// both defined groups and implicit ones (vars already carry the name).
+    pub fn update_group(&mut self, project_id: &str, old_name: &str, new_name: &str, note: Option<String>) -> Result<(), StoreError> {
+        let old_name = old_name.trim();
+        let new_name = new_name.trim();
+        if new_name.is_empty() {
+            return Err(StoreError::Invalid("Tên nhóm không được trống."));
+        }
+        {
+            let payload = self.payload.as_ref().ok_or(StoreError::Locked)?;
+            let project = payload
+                .projects
+                .iter()
+                .find(|p| p.id == project_id)
+                .ok_or(StoreError::Invalid("Không tìm thấy dự án."))?;
+            let defined = project.groups.iter().any(|g| g.name == old_name);
+            if !defined && !project.vars.iter().any(|v| v.group.as_deref() == Some(old_name)) {
+                return Err(StoreError::Invalid("Không tìm thấy nhóm."));
+            }
+            if new_name != old_name
+                && (project.groups.iter().any(|g| g.name == new_name)
+                    || project.vars.iter().any(|v| v.group.as_deref() == Some(new_name)))
+            {
+                return Err(StoreError::GroupExists);
+            }
+        }
+        self.update(|p| {
+            if let Some(project) = p.projects.iter_mut().find(|x| x.id == project_id) {
+                for v in &mut project.vars {
+                    if v.group.as_deref() == Some(old_name) {
+                        v.group = Some(new_name.to_string());
+                    }
+                }
+                if let Some(g) = project.groups.iter_mut().find(|g| g.name == old_name) {
+                    g.name = new_name.to_string();
+                    g.note = note;
+                } else {
+                    project.groups.push(EnvGroup {
+                        name: new_name.to_string(),
+                        note,
+                    });
                 }
             }
         })
     }
 
-    /// Dissolves a group: member vars stay, their group is cleared.
+    /// Dissolves a group: member vars stay (group cleared), definition removed.
     pub fn remove_group(&mut self, project_id: &str, name: &str) -> Result<(), StoreError> {
         self.update(|p| {
-            let Some(project) = p.projects.iter_mut().find(|x| x.id == project_id) else {
-                return;
-            };
-            for v in &mut project.vars {
-                if v.group.as_deref() == Some(name) {
-                    v.group = None;
+            if let Some(project) = p.projects.iter_mut().find(|x| x.id == project_id) {
+                project.groups.retain(|g| g.name != name);
+                for v in &mut project.vars {
+                    if v.group.as_deref() == Some(name) {
+                        v.group = None;
+                    }
                 }
             }
         })
@@ -645,6 +712,7 @@ mod tests {
                 id: "p1".into(),
                 name: "old".into(),
                 vars: vec![],
+                groups: Vec::new(),
                 shared: false,
             }],
         };
@@ -715,7 +783,7 @@ mod tests {
         let stored = store.get_project(&project.id).unwrap().unwrap();
         assert_eq!(stored.vars.iter().filter(|v| v.group.as_deref() == Some("firebase")).count(), 2);
 
-        store.rename_group(&project.id, "firebase", "fb").unwrap();
+        store.update_group(&project.id, "firebase", "fb", None).unwrap();
         let stored = store.get_project(&project.id).unwrap().unwrap();
         assert!(stored.vars.iter().all(|v| v.group.as_deref() != Some("firebase")));
         assert_eq!(stored.vars.iter().filter(|v| v.group.as_deref() == Some("fb")).count(), 2);
@@ -740,6 +808,43 @@ mod tests {
         let v: crate::vault::EnvVar = serde_json::from_str(json).unwrap();
         assert!(!v.secret);
         assert!(v.group.is_none());
+    }
+
+    #[test]
+    fn groups_have_definitions_notes_and_rename_follows_vars() {
+        let dir = tmp_dir("groupdefs");
+        let mut store = VaultStore::new(dir.clone());
+        store.setup("master-password").unwrap();
+        let project = store.add_project("longnh").unwrap();
+
+        // an implicit group (vars carry the name) blocks duplicate definitions
+        store.add_var(&project.id, "FB_ID", "1", false, Some("Firebase config".into())).unwrap();
+        assert!(matches!(
+            store.add_group(&project.id, "Firebase config", None),
+            Err(StoreError::GroupExists)
+        ));
+
+        // defining it attaches a note; survives lock/unlock
+        store.update_group(&project.id, "Firebase config", "Firebase config", Some("config app".into())).unwrap();
+        drop(store);
+        let mut store = VaultStore::new(dir.clone());
+        store.unlock("master-password").unwrap();
+        let stored = store.get_project(&project.id).unwrap().unwrap();
+        assert_eq!(stored.groups[0].name, "Firebase config");
+        assert_eq!(stored.groups[0].note.as_deref(), Some("config app"));
+
+        // rename follows the vars and keeps the note
+        store.add_group(&project.id, "Store config", Some("shop".into())).unwrap();
+        store.update_group(&project.id, "Firebase config", "FB", Some("config app".into())).unwrap();
+        let stored = store.get_project(&project.id).unwrap().unwrap();
+        assert_eq!(stored.vars[0].group.as_deref(), Some("FB"));
+        assert_eq!(stored.groups[0].name, "FB");
+        assert_eq!(stored.groups[0].note.as_deref(), Some("config app"));
+        assert!(matches!(
+            store.add_group(&project.id, "Store config", None),
+            Err(StoreError::GroupExists)
+        ));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

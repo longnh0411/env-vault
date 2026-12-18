@@ -53,7 +53,13 @@ export function askForm({ title, fields, okText = 'Lưu' }) {
         ? `<label class="check"><input type="checkbox" id="f-${f.id}" ${f.value ? 'checked' : ''}/> <span>${escapeHtml(f.label)}</span></label>`
         : f.otp
           ? `<div class="dlg-field"><label>${escapeHtml(f.label)}</label>${otpHtml(f.id, 'f-' + f.id)}</div>`
-          : `<div class="dlg-field">
+          : f.list
+            ? `<div class="dlg-field">
+                <label for="f-${f.id}">${escapeHtml(f.label)}</label>
+                <input id="f-${f.id}" type="text" list="dl-${f.id}" autocomplete="off" placeholder="${escapeHtml(f.placeholder ?? '')}" />
+                <datalist id="dl-${f.id}">${f.list.map((n) => `<option value="${escapeHtml(n)}"></option>`).join('')}</datalist>
+              </div>`
+            : `<div class="dlg-field">
               <label for="f-${f.id}">${escapeHtml(f.label)}</label>
               ${f.password
                 ? `<div class="pw-row"><input id="f-${f.id}" type="password" autocomplete="off" /><button class="pw-toggle" type="button" data-toggle="f-${f.id}">Hiện</button></div>`

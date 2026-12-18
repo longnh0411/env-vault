@@ -26,6 +26,7 @@ export function unlockedHtml() {
         <h2>${escapeHtml(displayName(active) ?? 'Env Vault')}</h2>
         <div class="actions">
           <button class="btn secondary" data-cmd="addVar" ${active ? '' : 'disabled'}>${icon('plus', 13)} Thêm biến</button>
+          <button class="btn secondary" data-cmd="addGroup" ${active ? '' : 'disabled'}>${icon('folderPlus', 13)} Nhóm mới</button>
           <button class="btn secondary" data-cmd="import" ${active ? '' : 'disabled'}>${icon('download', 13)} Nhập .env</button>
           <button class="btn secondary" data-cmd="backup" ${active ? '' : 'disabled'}>${icon('upload', 13)} Sao lưu</button>
           <button class="icon-btn" data-cmd="changePw" title="Đổi mật khẩu">${icon('key', 15)}</button>
